@@ -1,0 +1,26 @@
+# 접속 정보 - 절대 커밋하지 말 것
+.env
+
+# 원본/가공 데이터셋 (용량이 커서 저장소에 올리지 않음)
+# scripts/load_csv_to_mysql.py 로 재현 가능
+*.csv
+*.xlsx
+
+# 베이스라인 학습 산출물 (서빙용 suji_lgb_model.pkl 은 커밋)
+suji_lgb_model_baseline.pkl
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# 다른 프로젝트 기획 문서
+docs/
+
+# OS / 에디터
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>용인시 수지구 지능형 침수 예측 시스템</title>
+    <script type="text/javascript" src="https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=rzr0nwrvlb&submodules=geocoder&callback=initMap"></script>
+    <style>
+        html, body { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; font-family: 'Malgun Gothic', sans-serif; }
+        #app-container { display: flex; width: 100%; height: 100%; }
+        #sidebar {
+            width: 350px;
+            min-width: 350px;
+            background: #2c3e50;
+            color: white;
+            padding: 20px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            gap: 25px;
+            z-index: 10;
+            box-shadow: 2px 0 10px rgba(0,0,0,0.3);
+        }
+        #map { flex-grow: 1; height: 100%; position: relative; }
+        h2 { margin-top: 0; font-size: 1.3rem; border-bottom: 2px solid #34495e; padding-bottom: 10px; }
+        .control-group { display: flex; flex-direction: column; gap: 8px; }
+        label { font-size: 0.9rem; color: #bdc3c7; }
+        input[type="range"] { width: 100%; margin: 10px 0; cursor: pointer; }
+        .val-display { font-size: 1.1rem; font-weight: bold; color: #f1c40f; text-align: right; }
+        button { background: #e74c3c; color: white; border: none; padding: 14px; font-size: 1rem; font-weight: bold; border-radius: 4px; cursor: pointer; transition: background 0.2s; margin-top: 10px; }
+        button:hover { background: #c0392b; }
+        #stats { background: #34495e; padding: 15px; border-radius: 5px; font-size: 0.85rem; display: flex; flex-direction: column; gap: 10px; margin-top: auto; }
+        .legend-item { display: flex; align-items: center; gap: 8px; font-size: 0.8rem; margin-top: 4px; }
+        .color-box { width: 16px; height: 16px; border-radius: 3px; }
+    </style>
+</head>
+<body>
+
+    <div id="app-container">
+        <div id="sidebar">
+            <h2>🛰️ 수지구 도시침수 AI 시뮬레이터</h2>
+
+            <div class="control-group">
+                <label for="rainfall">🌧️ 예보 강우량 설정</label>
+                <input type="range" id="rainfall" min="80" max="150" step="1" value="100">
+                <div class="val-display" id="rain-val">100 mm</div>
+            </div>
+
+            <div class="control-group">
+                <label for="threshold">🚨 침수 판단 위험 임계값</label>
+                <input type="range" id="threshold" min="0.1" max="0.9" step="0.05" value="0.5">
+                <div class="val-display" id="thresh-val">0.5 (표준)</div>
+            </div>
+
+            <button onclick="runSimulation()">🔮 실시간 예측 활성화</button>
+
+            <div id="stats">
+                <div>📊 분석 대상 영역: 용인시 수지구 일대</div>
+                <div>📌 Canvas 단일 레이어 초고속 렌더링</div>
+                <div id="result-count" style="color: #e74c3c; font-weight: bold;">🔴 현재 화면 내 위험 격자: - 개</div>
+                <hr style="border-color: #465868; margin: 5px 0;">
+                <div>⚠️ 침수 위험 등급 범례:</div>
+                <div class="legend-item"><div class="color-box" style="background: #e74c3c;"></div> 고위험 (확률 80% 이상)</div>
+                <div class="legend-item"><div class="color-box" style="background: #e67e22;"></div> 중위험 (확률 50% ~ 80%)</div>
+                <div class="legend-item"><div class="color-box" style="background: #f1c40f;"></div> 저위험 (확률 30% ~ 50%)</div>
+            </div>
+        </div>
+
+        <div id="map"></div>
+    </div>
+
+    <script>
+
+      let map = null;
+      let gridLayer = null;           // 💡 단일 Canvas 레이어 (Rectangle 수백 개 대체)
+      let currentData = [];           // 서버에서 받은 격자 데이터 (그리기 전용)
+      let currentLatLngs = [];        // 💡 LatLng 객체를 1회만 생성해 재사용 (draw마다 재생성 금지)
+      let isSimulationActive = false;
+      let debounceTimer = null;       // 슬라이더용
+      let idleTimer = null;           // 지도 이동용
+      let fetchController = null;     // 진행 중인 요청 취소용
+
+      // ─────────────────────────────────────────────────────
+      // 💡 [핵심 최적화] DOM 오버레이(Rectangle) 수백 개 대신,
+      //    Canvas 한 장에 fillRect로 전부 그리는 커스텀 레이어.
+      //    객체 생성/삭제 비용이 사라져 줌/팬 시 렉이 없어집니다.
+      // ─────────────────────────────────────────────────────
+      function createGridLayer(targetMap) {
+          const layer = new naver.maps.OverlayView();
+
+          layer.canvas = document.createElement('canvas');
+          layer.canvas.style.position = 'absolute';
+          layer.canvas.style.pointerEvents = 'none'; // 지도 조작 방해 금지
+          layer.ctx = layer.canvas.getContext('2d');
+
+          layer.onAdd = function() {
+              this.getPanes().overlayLayer.appendChild(this.canvas);
+          };
+
+          layer.onRemove = function() {
+              this.canvas.remove();
+          };
+
+          // 💡 draw()가 짧은 시간에 여러 번 불려도 실제 그리기는 프레임당 1회로 합침 (rAF 스로틀)
+          layer._rafId = null;
+          layer.draw = function() {
+              if (this._rafId) return;
+              this._rafId = requestAnimationFrame(() => {
+                  this._rafId = null;
+                  this._render();
+              });
+          };
+
+          layer._render = function() {
+              const m = this.getMap();
+              if (!m) return;
+
+              const proj = this.getProjection();
+              const size = m.getSize();
+              const bounds = m.getBounds();
+              const nw = new naver.maps.LatLng(bounds.getNE().lat(), bounds.getSW().lng());
+              const origin = proj.fromCoordToOffset(nw);
+
+              // 캔버스를 현재 뷰포트에 정렬 (크기는 바뀔 때만 재할당)
+              if (this.canvas.width !== size.width) this.canvas.width = size.width;
+              if (this.canvas.height !== size.height) this.canvas.height = size.height;
+              this.canvas.style.left = origin.x + 'px';
+              this.canvas.style.top = origin.y + 'px';
+
+              const ctx = this.ctx;
+              ctx.clearRect(0, 0, size.width, size.height);
+              if (!currentLatLngs.length) return;
+
+              const zoom = m.getZoom();
+              const scaleFactor = zoom >= 16 ? 1.0 : (zoom >= 14 ? 1.5 : 2.2);
+              const latOffset = 0.000045 * scaleFactor;
+              const lngOffset = 0.000055 * scaleFactor;
+
+              // 셀 픽셀 크기는 화면 중앙 기준으로 1회만 계산 (전 셀 동일 근사)
+              const c = m.getCenter();
+              const p1 = proj.fromCoordToOffset(new naver.maps.LatLng(c.lat() - latOffset, c.lng() - lngOffset));
+              const p2 = proj.fromCoordToOffset(new naver.maps.LatLng(c.lat() + latOffset, c.lng() + lngOffset));
+              const w = Math.max(1.5, Math.abs(p2.x - p1.x));
+              const h = Math.max(1.5, Math.abs(p2.y - p1.y));
+
+              // 색상별로 묶어서 그리기 → fillStyle 전환 최소화
+              const buckets = { '#e74c3c': [], '#e67e22': [], '#f1c40f': [] };
+              for (let i = 0; i < currentLatLngs.length; i++) {
+                  const o = proj.fromCoordToOffset(currentLatLngs[i]); // 캐시된 LatLng 재사용
+                  const x = o.x - origin.x - w / 2;
+                  const y = o.y - origin.y - h / 2;
+                  if (x + w < 0 || y + h < 0 || x > size.width || y > size.height) continue; // 화면 밖 컬링
+                  const p = currentData[i].proba;
+                  const color = p >= 0.8 ? '#e74c3c' : (p >= 0.5 ? '#e67e22' : '#f1c40f');
+                  buckets[color].push(x, y);
+              }
+
+              ctx.globalAlpha = 0.6;
+              for (const color in buckets) {
+                  const cells = buckets[color];
+                  ctx.fillStyle = color;
+                  for (let i = 0; i < cells.length; i += 2) {
+                      ctx.fillRect(cells[i], cells[i + 1], w, h);
+                  }
+              }
+              ctx.globalAlpha = 1;
+          };
+
+          layer.setMap(targetMap);
+          return layer;
+      }
+
+      window.onload = function() {
+          try {
+              const sujiBounds = new naver.maps.LatLngBounds(
+                  new naver.maps.LatLng(37.3000, 127.0300),
+                  new naver.maps.LatLng(37.3750, 127.1200)
+              );
+
+              map = new naver.maps.Map('map', {
+                  center: new naver.maps.LatLng(37.3218, 127.0975),
+                  zoom: 16,
+                  minZoom: 12,
+                  maxZoom: 24,
+                  maxBounds: sujiBounds,
+                  mapTypeId: naver.maps.MapTypeId.NORMAL,
+                  zoomControl: true,
+                  zoomControlOptions: {
+                      position: naver.maps.Position.TOP_RIGHT
+                  }
+              });
+
+              gridLayer = createGridLayer(map);
+
+              // 💡 idle도 디바운스: 연속 줌(휠 연타) 시 마지막 1회만 서버 요청
+              naver.maps.Event.addListener(map, 'idle', function() {
+                  if (!isSimulationActive) return;
+                  if (idleTimer) clearTimeout(idleTimer);
+                  idleTimer = setTimeout(() => runSimulation(true), 150);
+              });
+
+              console.log("🗺️ 네이버 지도 수지구 최적화 완료!");
+          } catch (e) {
+              console.error("🚨 지도 초기화 에러:", e);
+          }
+      };
+
+      function debounceSimulation() {
+          if (!isSimulationActive) return;
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => runSimulation(true), 200);
+      }
+
+      document.getElementById('rainfall').addEventListener('input', (e) => {
+          document.getElementById('rain-val').innerText = `${e.target.value} mm`;
+          debounceSimulation();
+      });
+
+      document.getElementById('threshold').addEventListener('input', (e) => {
+          document.getElementById('thresh-val').innerText = `${e.target.value}`;
+          debounceSimulation();
+      });
+
+      async function runSimulation(isAutoUpdate = false) {
+          if (!map) return;
+          if (!isAutoUpdate) isSimulationActive = true;
+
+          const rainfall = parseFloat(document.getElementById('rainfall').value);
+          const threshold = parseFloat(document.getElementById('threshold').value);
+
+          const bounds = map.getBounds();
+          const sw = bounds.getSW();
+          const ne = bounds.getNE();
+
+          // 💡 이전 요청이 아직 날아가는 중이면 취소 (연속 줌 시 응답 순서 꼬임 방지)
+          if (fetchController) fetchController.abort();
+          fetchController = new AbortController();
+
+          document.getElementById('result-count').innerText = "🔴 AI 범위 필터 연산 중...";
+
+          try {
+              const response = await fetch('http://127.0.0.1:3000/predict', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  signal: fetchController.signal,
+                  body: JSON.stringify({
+                      rainfall: rainfall,
+                      threshold: threshold,
+                      min_lat: sw.lat(),
+                      max_lat: ne.lat(),
+                      min_lng: sw.lng(),
+                      max_lng: ne.lng(),
+                      // 💡 줌아웃 상태에선 셀이 어차피 작아 안 보이므로 개수를 줄여 전송/렌더 부하 절감
+                      max_cells: map.getZoom() >= 15 ? 3000 : (map.getZoom() >= 13 ? 1500 : 800)
+                  })
+              });
+              const data = await response.json();
+
+              if (data.status === 'success') {
+                  document.getElementById('result-count').innerText =
+                      `🔴 현재 화면 내 고위험 격자: ${data.total_count.toLocaleString()} 개`;
+                  currentData = data.results;
+                  // 💡 LatLng 객체는 데이터가 바뀔 때 딱 1번만 생성 (draw마다 재생성하면 GC 렉 유발)
+                  currentLatLngs = currentData.map(loc => new naver.maps.LatLng(loc.lat, loc.lng));
+                  gridLayer.draw();   // Canvas 한 번만 다시 그림
+              } else {
+                  alert("예측 연산 도중 에러가 발생했습니다.");
+              }
+          } catch (err) {
+              if (err.name === 'AbortError') return; // 취소는 정상 흐름
+              console.error(err);
+              alert("FastAPI AI 서버 연결 실패!");
+          }
+      }
+
+    </script>
+</body>
+</html>

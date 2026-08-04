@@ -1,0 +1,9 @@
+# Windows/macOS 혼용 환경에서 개행 문자 차이로 diff 가 통째로 뜨는 것을 막는다.
+* text=auto eol=lf
+
+# 바이너리
+*.pkl binary
+*.shp binary
+*.shx binary
+*.dbf binary
+*.png binary
