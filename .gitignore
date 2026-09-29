@@ -24,3 +24,6 @@ docs/
 Thumbs.db
 .vscode/
 .idea/
+
+# 분리한 프론트엔드 전용 저장소 (별도 관리)
+flood-map-frontend/
