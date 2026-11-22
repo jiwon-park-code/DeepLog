@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>수지구 침수 대응 상황판</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nanum+Myeongjo:wght@400;700;800&display=swap">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body data-stage="0">
+
+<header class="top">
+  <div class="brand">
+    <h1>수지구 침수 대응 상황판</h1>
+    <p>용인시 수지구 집중호우 대응 · 훈련용 시제품</p>
+  </div>
+  <ol class="ladder" id="ladder" aria-label="운영 단계"></ol>
+  <div class="meta">
+    <button class="mode" id="mode" type="button" title="눌러서 예측 서버에 다시 연결"></button>
+    <time id="clock"></time>
+  </div>
+</header>
+
+<ol class="flow" id="flow" aria-label="사용 순서">
+  <li data-step="1"><b>1</b>호우 특보 선택</li>
+  <li data-step="2"><b>2</b>권고 단계 확정</li>
+  <li data-step="3"><b>3</b>부서에 조치 지시</li>
+  <li data-step="4"><b>4</b>상황판단회의 자료 작성</li>
+</ol>
+
+<main class="layout">
+  <aside class="left">
+    <section class="block">
+      <h2><span class="no">1</span>호우 특보</h2>
+      <div class="seg" id="alertSeg" role="radiogroup" aria-label="호우 특보">
+        <button type="button" role="radio" data-alert="none">없음</button>
+        <button type="button" role="radio" data-alert="pre">예비특보</button>
+        <button type="button" role="radio" data-alert="advisory">주의보</button>
+        <button type="button" role="radio" data-alert="warning">경보</button>
+      </div>
+      <label class="slider">
+        <span>예상 강우량</span><output id="rainOut">100mm</output>
+        <input type="range" id="rain" min="80" max="150" step="1" value="100">
+      </label>
+    </section>
+
+    <section class="block">
+      <h2>침수 위험 요약</h2>
+      <dl class="kpi">
+        <div><dt>침수 위험 지역</dt><dd><b id="kArea">-</b><small>km²</small></dd></div>
+        <div><dt>위험 시설</dt><dd><b id="kFac">-</b><small id="kFacOf"></small></dd></div>
+      </dl>
+      <h3 class="sub">위험 시설 <small>누르면 지도에서 보여줍니다</small></h3>
+      <ul class="fac-list" id="facList"></ul>
+    </section>
+
+    <section class="block">
+      <h2>훈련 시나리오</h2>
+      <p class="hint">예비특보부터 호우경보까지 집중호우 상황을 자동으로 진행합니다.</p>
+      <button type="button" class="ghost" id="play">자동 진행 시작</button>
+      <label class="check"><input type="checkbox" id="autoConfirm"> 권고 단계를 바로 확정</label>
+      <ol class="steps" id="steps"></ol>
+    </section>
+  </aside>
+
+  <section class="center">
+    <div id="map"></div>
+    <div class="legend-float" aria-label="범례">
+      <p>침수 위험</p>
+      <ul class="ramp">
+        <li><i style="background:rgba(122,92,255,.9)"></i>높음</li>
+        <li><i style="background:rgba(52,140,245,.85)"></i>보통</li>
+        <li><i style="background:rgba(130,214,247,.75)"></i>낮음</li>
+      </ul>
+      <p>시설</p>
+      <ul class="glyphs" id="glyphLegend"></ul>
+      <p class="note">시설 위치는 예시입니다</p>
+    </div>
+    <div class="busy" id="busy" hidden>침수 위험 계산 중</div>
+    <section class="timeline" id="timeline">
+      <button type="button" class="tl-head" id="tlToggle" aria-expanded="false" aria-controls="log">
+        <span class="tl-title">조치 기록 <b id="logCount">0</b></span>
+        <span class="tl-latest" id="logLatest"></span>
+        <span class="tl-more" id="tlMore">전체 보기</span>
+      </button>
+      <ol id="log"></ol>
+    </section>
+  </section>
+
+  <aside class="right">
+    <section class="judge" id="judge"></section>
+    <section class="block">
+      <h2>소집 부서 <span class="count" id="deptCount"></span></h2>
+      <ul class="chips" id="depts"></ul>
+    </section>
+    <section class="block actions">
+      <h2><span class="no">3</span>부서별 조치 <span class="count" id="actCount"></span></h2>
+      <ul id="actions"></ul>
+    </section>
+    <div class="report-bar">
+      <button type="button" class="primary" id="reportBtn"><span class="no">4</span>상황판단회의 자료 만들기</button>
+    </div>
+  </aside>
+</main>
+
+<dialog id="report" aria-label="상황판단회의 자료">
+  <div class="report-tools">
+    <span id="reportTime"></span>
+    <button type="button" class="ghost" id="printBtn">인쇄 / PDF 저장</button>
+    <button type="button" class="ghost" id="closeReport">닫기</button>
+  </div>
+  <article class="sheet" id="sheet"></article>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="js/config.js"></script>
+<script src="js/data/ordinance.js"></script>
+<script src="js/data/facilities.js"></script>
+<script src="js/data/snapshot.js"></script>
+<script src="js/api.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/map.js"></script>
+<script src="js/report.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
